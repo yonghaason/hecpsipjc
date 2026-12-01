@@ -1,16 +1,13 @@
 #include "RsCpsi.h"
 #include "UInt84.h"
 
-//0714
 #include <limits>
 #include <sstream>
 
 namespace volePSI
 {
-    //0714
     namespace
     {
-        //0719
         u64 readPrimeElement(const u8* src, u64 byteLength)
         {
             auto v = u64{};
@@ -18,13 +15,11 @@ namespace volePSI
             return v;
         }
 
-        //0719
         void writePrimeElement(u8* dst, u64 byteLength, u64 v)
         {
             std::memcpy(dst, &v, byteLength);
         }
 
-        //0719
         u64 primeBitMask(u64 bitLength)
         {
             return bitLength == sizeof(u64) * 8 ?
@@ -32,7 +27,6 @@ namespace volePSI
                 ((u64(1) << bitLength) - 1);
         }
 
-        //0719
         u64 samplePrime(PRNG& prng, u64 prime, u64 bitLength, u64 byteLength)
         {
             auto mask = primeBitMask(bitLength);
@@ -48,7 +42,6 @@ namespace volePSI
             return v;
         }
 
-        //0719
         void samplePrimeShares(MatrixView<u8> values, PRNG& prng, span<const u64> primes,
             u64 bitLength, u64 byteLength)
         {
@@ -63,7 +56,6 @@ namespace volePSI
             }
         }
 
-        //0719
         u64 modSubPrime(u64 lhs, u64 rhs, u64 prime)
         {
             return lhs >= rhs ?
@@ -71,7 +63,6 @@ namespace volePSI
                 prime - (rhs - lhs);
         }
 
-        //0719
         u64 primeShareByteLength(u64 valueByteLength, u64 dataByteLength, u64 primeByteLength)
         {
             return (valueByteLength / dataByteLength) * primeByteLength;
@@ -162,7 +153,6 @@ namespace volePSI
             auto opprf = std::make_unique<RsOpprfSender>();
             auto cmp = std::make_unique<Gmw>();
             auto cir = BetaCircuit{};
-            //0719
             auto shareByteLength = u64{};
             auto okvsValueByteLength = u64{};
             auto cosetSizes = std::vector<u128>{};
@@ -173,8 +163,6 @@ namespace volePSI
             co_await chl.close();
             throw RTE_LOC;
         }
-        //0714
-        //0719
         if (mType == ValueShareType::prime)
         {
             shareByteLength = primeShareByteLength(mValueByteLength, mPrimeDataByteLength, mPrimeByteLength);
@@ -221,8 +209,6 @@ namespace volePSI
         rIter = r.begin();
         ret.mValues.resize(numBins, shareByteLength, oc::AllocType::Uninitialized);
         mPrng.get<u8>(r);
-        //0714
-        //0719
         if (mType == ValueShareType::prime)
             samplePrimeShares(ret.mValues, mPrng, mPrimes, mPrimeBitLength, mPrimeByteLength);
         else
@@ -269,14 +255,15 @@ namespace volePSI
                     else if (mType == ValueShareType::add32)
                     {
                         assert(values.cols() % sizeof(u32) == 0);
-                        auto ss = values.cols() / sizeof(u32);
-                        auto tv = (u32*)&*TvIter;
-                        auto rr = (u32*)&ret.mValues(i, 0);
-                        for (u64 k = 0; k < ss; ++k)
-                            tv[k] -= rr[k];
+                        for (u64 offset = 0; offset < values.cols(); offset += sizeof(u32))
+                        {
+                            u32 value, mask;
+                            std::memcpy(&value, &TvIter[offset], sizeof(value));
+                            std::memcpy(&mask, &ret.mValues(i, offset), sizeof(mask));
+                            value -= mask;
+                            std::memcpy(&TvIter[offset], &value, sizeof(value));
+                        }
                     }
-                    //0714
-                    //0719
                     else if (mType == ValueShareType::prime)
                     {
                         auto srcOffset = u64{};
@@ -368,14 +355,11 @@ namespace volePSI
             auto opprf = std::make_unique<RsOpprfReceiver>();
             auto cmp = std::make_unique<Gmw>();
             auto cir = BetaCircuit{};
-            //0719
             auto shareByteLength = u64{};
             auto okvsValueByteLength = u64{};
 
         if (mRecverSize != X.size())
             throw RTE_LOC;
-        //0714
-        //0719
         if (mType == ValueShareType::prime)
         {
             shareByteLength = primeShareByteLength(mValueByteLength, mPrimeDataByteLength, mPrimeByteLength);
@@ -476,7 +460,6 @@ namespace volePSI
             {
                 ret.mValues.resize(numBins, shareByteLength);
 
-                //0719
                 if (mType == ValueShareType::prime)
                 {
                     // undo the redundant encoding: the share is the recovered

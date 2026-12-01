@@ -29,14 +29,10 @@ namespace volePSI
         Xor,
         add32,
         add84,
-        //0714
         prime
     };
 
-    //0714
-    //0719
-    // The largest prime below 2^32 satisfying p = 1 mod 16384. This enables
-    // SEAL batching with the default polynomial modulus degree N = 8192.
+    // Plaintext prime for the 16-bit benchmark; supports batching at N = 4096.
     constexpr u64 RsCpsiDefaultPrime = 4294475777ULL;
 
     // Integer PJC: P must strictly exceed 2^20 * (2^32-1)^2.
@@ -44,19 +40,16 @@ namespace volePSI
     constexpr u64 RsCpsiRnsPrime0 = 8796092858369ULL;
     constexpr u64 RsCpsiRnsPrime1 = 8796092792833ULL;
 
-    //0719
     inline u64 RsCpsiPrimeBitLength(u64 primeModulus)
     {
         return oc::log2ceil(primeModulus);
     }
 
-    //0719
     inline u64 RsCpsiPrimeByteLength(u64 primeModulus)
     {
         return oc::divCeil(RsCpsiPrimeBitLength(primeModulus), 8);
     }
 
-    //0719
     // Default payload width. Half the residue width keeps a single product
     // inside one residue; the integer-inner-product setting overrides it explicitly.
     inline u64 RsCpsiDataBitLength(u64 primeModulus)
@@ -64,23 +57,14 @@ namespace volePSI
         return RsCpsiPrimeBitLength(primeModulus) / 2;
     }
 
-    //0719
     inline u64 RsCpsiDataByteLength(u64 primeModulus)
     {
         return oc::divCeil(RsCpsiDataBitLength(primeModulus), 8);
     }
 
-    // Statistical security parameter for the redundant encoding of a Z_p
-    // element inside the OKVS value.
-    //
-    // Writing u in [0,p) as a plain ceil(log2 p)-bit string does not cover the
-    // bit strings uniformly when p is not a power of two. In a bin that is not
-    // in the intersection the OKVS decoder recovers a pseudorandom string, so
-    // it can test whether the recovered data component lies in [0,p) and learn
-    // non-membership for free -- with the default prime that test succeeds with
-    // probability (2^32 - p)/2^32 ~= 2^-13.1 per bin. Encoding u as u + p*rho
-    // over ceil(log2 p) + statSecParam bits removes the test, since every
-    // encoded string is then a valid representative of some residue class.
+    // The historical benchmark adds this many bits to each logical residue.
+    // The aggregate distance also depends on bin count and serialized width.
+    // See docs/parameters.md for the measured configurations.
     constexpr u64 RsCpsiDefaultPrimeStatSecParam = 40;
 
     inline u64 RsCpsiPrimeEncBitLength(u64 primeModulus, u64 statSecParam)
@@ -105,13 +89,11 @@ namespace volePSI
             u64 mSsp = 0, mNumThreads = 0;
             PRNG mPrng;
             ValueShareType mType = ValueShareType::Xor;
-            //0719
             u64 mPrime = RsCpsiDefaultPrime;
             // One prime per residue. Single-residue mode holds just mPrime.
             std::vector<u64> mPrimes = { RsCpsiDefaultPrime };
             u64 mPrimeBitLength = RsCpsiPrimeBitLength(RsCpsiDefaultPrime);
             u64 mPrimeByteLength = RsCpsiPrimeByteLength(RsCpsiDefaultPrime);
-            //0719
             u64 mPrimeDataBitLength = RsCpsiDataBitLength(RsCpsiDefaultPrime);
             u64 mPrimeDataByteLength = RsCpsiDataByteLength(RsCpsiDefaultPrime);
             u64 mPrimeStatSecParam = RsCpsiDefaultPrimeStatSecParam;
@@ -139,7 +121,6 @@ namespace volePSI
                 block seed,
                 u64 numThreads,
                 ValueShareType type = ValueShareType::Xor,
-                //0719
                 u64 primeModulus = RsCpsiDefaultPrime,
                 u64 primeStatSecParam = RsCpsiDefaultPrimeStatSecParam,
                 std::vector<u64> residuePrimes = {},
@@ -152,7 +133,6 @@ namespace volePSI
                     if (RsCpsiPrimeBitLength(q) != RsCpsiPrimeBitLength(residuePrimes[0]))
                         throw RTE_LOC;
                 primeModulus = residuePrimes[0];
-                //0719
                 auto primeBitLength = RsCpsiPrimeBitLength(primeModulus);
                 auto primeByteLength = RsCpsiPrimeByteLength(primeModulus);
                 auto primeDataBitLength = RsCpsiDataBitLength(primeModulus);
@@ -173,7 +153,6 @@ namespace volePSI
                 mPrng.SetSeed(seed);
                 mNumThreads = numThreads;
                 mType = type;
-                //0719
                 mPrime = primeModulus;
                 mPrimeBitLength = primeBitLength;
                 mPrimeByteLength = primeByteLength;

@@ -15,7 +15,6 @@
 namespace volePSI
 {
 
-    //0719
     struct RsCpsiCommBreakdown
     {
         u64 mOprf = 0;
@@ -26,7 +25,6 @@ namespace volePSI
         u64 total() const { return mOprf + mOpprf + mPeqt + mOther; }
     };
 
-    //0719
     inline RsCpsiCommBreakdown* gRsCpsiCommBreakdown = nullptr;
 
     struct RsCpsiTimeBreakdown
@@ -38,7 +36,6 @@ namespace volePSI
 
     inline RsCpsiTimeBreakdown* gRsCpsiTimeBreakdown = nullptr;
 
-    //0719
     inline void addRsCpsiComm(u64& dst, u64 before, u64 after)
     {
         if (after >= before)

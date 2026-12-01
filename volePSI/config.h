@@ -1,0 +1,6 @@
+#pragma once
+
+#define VOLE_PSI_ENABLE_GMW 1
+#define VOLE_PSI_ENABLE_CPSI 1
+#define VOLE_PSI_ENABLE_OPPRF 1
+#define VOLE_PSI_ENABLE_SEAL 1
