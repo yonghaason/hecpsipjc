@@ -65,13 +65,15 @@ namespace volePSI
                 writePsiIpPrimeElement(&values(i, j * slotByteLength), slotByteLength, associatedData[i]);
     }
 
+    enum class B2aValueSide : u64 { sender, receiver };
+
     Proto psiIpB2aValueOwner(
         const oc::BitVector& bitShare,
         oc::MatrixView<u8> values,
         oc::Matrix<u8>& arithmeticShare,
         const PsiInnerproductConfig& config,
         PRNG& prng,
-        Socket& chl);
+        Socket& chl, B2aValueSide valueSide = B2aValueSide::sender);
 
     Proto psiIpB2aChoiceOwner(
         const oc::BitVector& bitShare,
@@ -80,7 +82,7 @@ namespace volePSI
         oc::Matrix<u8>& arithmeticShare,
         const PsiInnerproductConfig& config,
         PRNG& prng,
-        Socket& chl);
+        Socket& chl, B2aValueSide valueSide = B2aValueSide::sender);
 
     void psiIpAddPrimeShares(
         oc::MatrixView<u8> lhs,
@@ -152,8 +154,8 @@ namespace volePSI
             auto receivedValueShare = oc::Matrix<u8>{};
 
             co_await send(identifiers, associatedData, share, chl);
-            co_await psiIpB2aValueOwner(share.mFlagBits, share.mValues, ownedValueShare, mConfig, mPrng, chl);
-            co_await psiIpB2aChoiceOwner(share.mFlagBits, share.mValues.rows(), share.mValues.cols(), receivedValueShare, mConfig, mPrng, chl);
+            co_await psiIpB2aValueOwner(share.mFlagBits, share.mValues, ownedValueShare, mConfig, mPrng, chl, B2aValueSide::sender);
+            co_await psiIpB2aChoiceOwner(share.mFlagBits, share.mValues.rows(), share.mValues.cols(), receivedValueShare, mConfig, mPrng, chl, B2aValueSide::receiver);
             psiIpAddPrimeShares(ownedValueShare, receivedValueShare, arithmeticShare, mConfig);
         }
 
@@ -209,8 +211,8 @@ namespace volePSI
             auto ownedValueShare = oc::Matrix<u8>{};
 
             co_await receive(identifiers, share, chl);
-            co_await psiIpB2aChoiceOwner(share.mFlagBits, share.mValues.rows(), share.mValues.cols(), receivedValueShare, mConfig, mPrng, chl);
-            co_await psiIpB2aValueOwner(share.mFlagBits, share.mValues, ownedValueShare, mConfig, mPrng, chl);
+            co_await psiIpB2aChoiceOwner(share.mFlagBits, share.mValues.rows(), share.mValues.cols(), receivedValueShare, mConfig, mPrng, chl, B2aValueSide::sender);
+            co_await psiIpB2aValueOwner(share.mFlagBits, share.mValues, ownedValueShare, mConfig, mPrng, chl, B2aValueSide::receiver);
             psiIpAddPrimeShares(receivedValueShare, ownedValueShare, arithmeticShare, mConfig);
         }
 

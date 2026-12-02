@@ -40,36 +40,43 @@ namespace volePSI
             return v ? prime - v : 0;
         }
 
-        u64 samplePsiIpPrimeElement(PRNG& prng, u64 prime)
+        struct B2aField
         {
-            auto threshold = (u64(0) - prime) % prime;
-            while (true)
+            using Wide = unsigned __int128;
+            u64 prime;
+            Wide threshold;
+
+            explicit B2aField(u64 p) : prime(p), threshold((Wide(0) - p) % p) {}
+
+            u64 pad(block key, u64 otIndex, B2aValueSide side, u64 branch) const
             {
-                auto candidate = prng.get<u64>();
-                if (candidate >= threshold)
-                    return candidate % prime;
+                const oc::AES aes(key);
+                // Distinct AES-PRF inputs for OT index, direction, branch and retry.
+                const u64 domain = 0x4232410000000000ull | (u64(side) << 33)
+                    | (branch << 32);
+                for (u64 retry = 0; retry < (u64(1) << 32); ++retry)
+                {
+                    const block sample = aes.ecbEncBlock(block(domain | retry, otIndex));
+                    const Wide value = (Wide(sample.get<u64>(1)) << 64) | sample.get<u64>(0);
+                    if (value >= threshold)
+                        return u64(value % prime);
+                }
+                throw std::runtime_error("B2A field sampler exhausted its counter");
             }
-        }
+        };
 
-        u64 psiIpPrimeBitLength(u64 prime)
+        std::vector<B2aField> b2aFields(const PsiInnerproductConfig& config)
         {
-            auto maxFieldElement = prime - 1;
-            auto bitLength = u64{ 0 };
-            while (maxFieldElement)
+            std::vector<B2aField> fields;
+            fields.reserve(config.residueCount());
+            for (u64 slot = 0; slot < config.residueCount(); ++slot)
             {
-                ++bitLength;
-                maxFieldElement >>= 1;
+                const u64 prime = config.residuePrime(slot);
+                if (prime < 2)
+                    throw std::invalid_argument("invalid B2A field modulus");
+                fields.emplace_back(prime);
             }
-            return bitLength;
-        }
-
-        u64 psiIpRotKeyPrimeBitsToField(block key, u64 prime, u64 primeBitLength)
-        {
-            auto lowBits = key.get<u64>(0);
-            if (primeBitLength < 64)
-                lowBits &= (u64(1) << primeBitLength) - 1;
-
-            return lowBits % prime;
+            return fields;
         }
     }
 
@@ -79,13 +86,12 @@ namespace volePSI
         oc::Matrix<u8>& arithmeticShare,
         const PsiInnerproductConfig& config,
         PRNG& prng,
-        Socket& chl)
+        Socket& chl, B2aValueSide valueSide)
     {
 #ifdef ENABLE_SILENTOT
         auto rowCount = values.rows();
         auto valueByteLength = values.cols();
         auto elemByteLength = config.shareByteLength();
-        auto primeBitLength = psiIpPrimeBitLength(config.mPrime);
         auto elemCount = valueByteLength / elemByteLength;
         auto otCount = rowCount * elemCount;
         auto otSender = oc::SilentOtExtSender{};
@@ -103,16 +109,8 @@ namespace volePSI
 
         arithmeticShare.resize(rowCount, valueByteLength);
         rotKeys.resize(otCount);
-        corrections.resize(otCount * 2 * elemByteLength);
-
-        for (u64 i = 0, k = 0; i < rowCount; ++i)
-        {
-            for (u64 j = 0; j < valueByteLength; j += elemByteLength, ++k)
-            {
-                auto r = samplePsiIpPrimeElement(prng, config.residuePrime(j / elemByteLength));
-                writePsiIpPrimeElement(&arithmeticShare(i, j), elemByteLength, r);
-            }
-        }
+        corrections.resize(otCount * elemByteLength);
+        const auto fields = b2aFields(config);
 
         co_await otSender.genBaseOts(prng, chl);
         co_await otSender.send(rotKeys, prng, chl);
@@ -122,29 +120,23 @@ namespace volePSI
             auto b = bitShare[i];
             for (u64 j = 0; j < valueByteLength; j += elemByteLength, ++k)
             {
-                auto prime = config.residuePrime(j / elemByteLength);
-                auto x = readPsiIpPrimeElement(&values(i, j), elemByteLength) % prime;
-                auto r = readPsiIpPrimeElement(&arithmeticShare(i, j), elemByteLength);
-                auto zeroShare = modNegPsiIp(r, prime);
-                auto oneShare = modSubPsiIp(x, r, prime);
-                auto m0 = b ? oneShare : zeroShare;
-                auto m1 = b ? zeroShare : oneShare;
-                auto mask0 = psiIpRotKeyPrimeBitsToField(rotKeys[k][0], prime, primeBitLength);
-                auto mask1 = psiIpRotKeyPrimeBitsToField(rotKeys[k][1], prime, primeBitLength);
-
-                writePsiIpPrimeElement(
-                    corrections.data() + (2 * k) * elemByteLength,
-                    elemByteLength,
-                    modSubPsiIp(m0, mask0, prime));
-                writePsiIpPrimeElement(
-                    corrections.data() + (2 * k + 1) * elemByteLength,
-                    elemByteLength,
-                    modSubPsiIp(m1, mask1, prime));
+                const auto& field = fields[(j / elemByteLength) % fields.size()];
+                const u64 p = field.prime;
+                const u64 x = readPsiIpPrimeElement(&values(i, j), elemByteLength) % p;
+                const u64 pad0 = field.pad(rotKeys[k][0], k, valueSide, 0);
+                const u64 pad1 = field.pad(rotKeys[k][1], k, valueSide, 1);
+                const u64 owner = modSubPsiIp(b ? x : 0, pad0, p);
+                const u64 delta = b ? modNegPsiIp(x, p) : x;
+                const u64 correction = modSubPsiIp(modAddPsiIp(delta, pad0, p), pad1, p);
+                writePsiIpPrimeElement(&arithmeticShare(i, j), elemByteLength, owner);
+                writePsiIpPrimeElement(corrections.data() + k * elemByteLength,
+                    elemByteLength, correction);
             }
         }
 
         co_await chl.send(std::move(corrections));
 #else
+        (void)valueSide;
         (void)bitShare;
         (void)values;
         (void)arithmeticShare;
@@ -162,11 +154,10 @@ namespace volePSI
         oc::Matrix<u8>& arithmeticShare,
         const PsiInnerproductConfig& config,
         PRNG& prng,
-        Socket& chl)
+        Socket& chl, B2aValueSide valueSide)
     {
 #ifdef ENABLE_SILENTOT
         auto elemByteLength = config.shareByteLength();
-        auto primeBitLength = psiIpPrimeBitLength(config.mPrime);
         auto elemCount = valueByteLength / elemByteLength;
         auto otCount = rowCount * elemCount;
         auto choices = oc::BitVector{};
@@ -186,7 +177,8 @@ namespace volePSI
         arithmeticShare.resize(rowCount, valueByteLength);
         choices.resize(otCount);
         selectedKeys.resize(otCount);
-        corrections.resize(otCount * 2 * elemByteLength);
+        corrections.resize(otCount * elemByteLength);
+        const auto fields = b2aFields(config);
 
         for (u64 i = 0, k = 0; i < rowCount; ++i)
         {
@@ -204,12 +196,11 @@ namespace volePSI
             for (u64 j = 0; j < valueByteLength; j += elemByteLength, ++k)
             {
                 auto choice = static_cast<u64>(choices[k]);
-                auto correction = readPsiIpPrimeElement(
-                    corrections.data() + (2 * k + choice) * elemByteLength,
-                    elemByteLength);
-                auto prime = config.residuePrime(j / elemByteLength);
-                auto mask = psiIpRotKeyPrimeBitsToField(selectedKeys[k], prime, primeBitLength);
-                auto value = modAddPsiIp(correction, mask, prime);
+                const auto& field = fields[(j / elemByteLength) % fields.size()];
+                const u64 correction = readPsiIpPrimeElement(
+                    corrections.data() + k * elemByteLength, elemByteLength);
+                const auto pad = field.pad(selectedKeys[k], k, valueSide, choice);
+                const u64 value = choice ? modAddPsiIp(correction, pad, field.prime) : pad;
 
                 writePsiIpPrimeElement(
                     &arithmeticShare(i, j),
@@ -218,6 +209,7 @@ namespace volePSI
             }
         }
 #else
+        (void)valueSide;
         (void)bitShare;
         (void)rowCount;
         (void)valueByteLength;

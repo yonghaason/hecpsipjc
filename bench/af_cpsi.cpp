@@ -190,14 +190,14 @@ void runProposed(const CLP& cmd, bool rns)
             receiverReceived,
             config,
             receiverPrng0,
-            sockets[0]);
+            sockets[0], B2aValueSide::sender);
         auto p1 = psiIpB2aValueOwner(
             senderCpsi.mFlagBits,
             senderCpsi.mValues,
             senderOwned,
             config,
             senderPrng0,
-            sockets[1]);
+            sockets[1], B2aValueSide::sender);
         eval(p0, p1);
     });
 
@@ -208,7 +208,7 @@ void runProposed(const CLP& cmd, bool rns)
             receiverOwned,
             config,
             receiverPrng1,
-            sockets[0]);
+            sockets[0], B2aValueSide::receiver);
         auto p1 = psiIpB2aChoiceOwner(
             senderCpsi.mFlagBits,
             senderCpsi.mValues.rows(),
@@ -216,7 +216,7 @@ void runProposed(const CLP& cmd, bool rns)
             senderReceived,
             config,
             senderPrng1,
-            sockets[1]);
+            sockets[1], B2aValueSide::receiver);
         eval(p0, p1);
     });
 
