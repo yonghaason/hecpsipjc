@@ -13,12 +13,9 @@ namespace volePSI
         u64 mPrime = RsCpsiDefaultPrime;
         u64 mStatSecParam = 40;
         u64 mNumThreads = 1;
-        u64 mSealPolyModulusDegree = 4096;
-        // Coefficient modulus bit sizes. The last entry is SEAL's special
-        // prime, reserved for key switching; this protocol never key switches,
-        // so it is kept as small as SEAL allows and the rest of the budget is
-        // left to the ciphertext modulus.
-        std::vector<int> mSealCoeffModulusBits = { 48, 36, 18 };
+        u64 mSealPolyModulusDegree = 8192;
+        // Three 60-bit data primes, two at return. The final entry is key-only.
+        std::vector<int> mSealCoeffModulusBits = { 60, 60, 60, 30 };
         // Both benchmark profiles enforce the SEAL tc128 parameter check.
         // Disabling this flag is for diagnostics only, not a security claim.
         bool mSealEnforceSecurity = true;

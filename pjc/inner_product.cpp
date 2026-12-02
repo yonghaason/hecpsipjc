@@ -1,6 +1,9 @@
 #include "volePSI/config.h"
 #ifdef VOLE_PSI_ENABLE_SEAL
+#include <boost/multiprecision/cpp_int.hpp>
 #include "seal/seal.h"
+#include "seal/util/ntt.h"
+#include "seal/util/polyarithsmallmod.h"
 #endif
 #include "inner_product.h"
 
@@ -352,6 +355,29 @@ namespace volePSI
     {
         using u128 = unsigned __int128;
 
+        // Return 0 if the BGV return level cannot accommodate the flood.
+        unsigned floodBitCount(const seal::SEALContext& context, u64 chunks, u64 residues)
+        {
+            using boost::multiprecision::cpp_int;
+            auto input = context.first_context_data();
+            if (!context.parameters_set() || !input->next_context_data() || !chunks || !residues)
+                return 0;
+            const cpp_int n = input->parms().poly_modulus_degree();
+            const cpp_int p = input->parms().plain_modulus().value();
+            const cpp_int dropped = input->parms().coeff_modulus().back().value();
+            // SEAL's |e_i| <= 21 bounds the products and fresh Enc(0) before
+            // switching. Each of the two switches adds at most (N+1)*p.
+            const cpp_int before = chunks * (22 * n * p + 1) + 42 * n + 21;
+            const cpp_int error = (before + dropped - 1) / dropped + 2 * (n + 1) + 1;
+            // Choose 2^bits so the joint error-shift bound 2*error*N*k / 2^bits <= 2^-40.
+            const unsigned bits = 40 + 1 + boost::multiprecision::msb(2 * error * n * residues - 1);
+            cpp_int q = 1;
+            for (const auto& prime : input->next_context_data()->parms().coeff_modulus())
+                q *= prime.value();
+            const cpp_int maxPhase = p * (error + (cpp_int(1) << (bits - 1)) + 1);
+            return bits < 128 && 2 * maxPhase < q ? bits : 0;
+        }
+
         u64 modInvPsiIp(u64 a, u64 m)
         {
             auto r = u64{1}, b = a % m, e = m - 2;
@@ -416,8 +442,18 @@ namespace volePSI
         auto parms = makeParameters(config);
         auto context = seal::SEALContext(parms, true, config.mSealEnforceSecurity ? seal::sec_level_type::tc128 : seal::sec_level_type::none);
         if (!context.parameters_set())
+        {
+            co_await chl.close();
             throw std::invalid_argument(context.parameter_error_message());
+        }
         auto encoding = encodingFor(context);
+        u64 chunkCount = (aligned.size() + encoding.slots - 1) / encoding.slots;
+        const auto floodBits = floodBitCount(context, chunkCount, config.residueCount());
+        if (chunkCount && !floodBits)
+        {
+            co_await chl.close();
+            throw std::invalid_argument("insufficient BGV modulus for noise flooding");
+        }
         auto encoder = encoding.batching ? std::make_unique<seal::BatchEncoder>(context) : nullptr;
         seal::KeyGenerator keygen(context);
         auto secretKey = keygen.secret_key();
@@ -425,8 +461,9 @@ namespace volePSI
 
         auto parameterBytes = saveSeal(parms);
         co_await chl.send(std::move(parameterBytes));
-        u64 chunkCount = (aligned.size() + encoding.slots - 1) / encoding.slots;
         co_await chl.send(chunkCount);
+        if (chunkCount)
+            co_await chl.send(saveSeal(keygen.create_public_key()));
         for (u64 chunk = 0; chunk < chunkCount; ++chunk)
         {
             auto offset = chunk * encoding.slots;
@@ -449,6 +486,9 @@ namespace volePSI
             seal::Plaintext plain;
             if (config.mReportNoiseBudget)
                 std::cerr << "HE_NOISE prime=" << config.mPrime << " N=" << config.mSealPolyModulusDegree
+                          << " phase=post_flood return_q_bits="
+                          << context.get_context_data(encrypted.parms_id())->total_coeff_modulus_bit_count()
+                          << " flood_bits=" << floodBits
                           << " chunks=" << chunkCount << " budget=" << decryptor.invariant_noise_budget(encrypted) << std::endl;
             decryptor.decrypt(encrypted, plain);
             std::vector<u64> decoded;
@@ -481,9 +521,11 @@ namespace volePSI
         auto parameterStream = loadStream(parameterBytes);
         seal::EncryptionParameters parms;
         parms.load(parameterStream);
-        if (parms.scheme() != seal::scheme_type::bgv || parms.plain_modulus().value() != config.mPrime ||
-            parms.poly_modulus_degree() != config.mSealPolyModulusDegree)
+        if (parms.parms_id() != makeParameters(config).parms_id())
+        {
+            co_await chl.close();
             throw std::invalid_argument("receiver supplied unexpected BGV parameters");
+        }
         auto context = seal::SEALContext(parms, true, config.mSealEnforceSecurity ? seal::sec_level_type::tc128 : seal::sec_level_type::none);
         seal::Evaluator evaluator(context);
         auto encoding = encodingFor(context);
@@ -492,7 +534,24 @@ namespace volePSI
         co_await chl.recv(chunkCount);
         auto expectedChunks = (arithmeticShare.rows() + encoding.slots - 1) / encoding.slots;
         if (chunkCount != expectedChunks)
+        {
+            co_await chl.close();
             throw std::invalid_argument("unexpected ciphertext count");
+        }
+        seal::PublicKey publicKey;
+        const auto floodBits = floodBitCount(context, chunkCount, config.residueCount());
+        if (chunkCount)
+        {
+            if (!floodBits)
+            {
+                co_await chl.close();
+                throw std::invalid_argument("insufficient BGV modulus for noise flooding");
+            }
+            std::vector<u8> bytes;
+            co_await chl.recvResize(bytes);
+            auto stream = loadStream(bytes);
+            publicKey.load(context, stream);
+        }
 
         std::vector<u64> senderShares(arithmeticShare.rows()), masks(arithmeticShare.rows());
         u64 maskSum = 0;
@@ -510,6 +569,12 @@ namespace volePSI
             auto stream = loadStream(bytes);
             seal::Ciphertext encryptedData;
             encryptedData.load(context, stream);
+            if (encryptedData.parms_id() != context.first_parms_id() || encryptedData.size() != 2 ||
+                encryptedData.correction_factor() != 1)
+            {
+                co_await chl.close();
+                throw std::invalid_argument("expected fresh BGV input at the first data level");
+            }
             auto offset = chunk * encoding.slots;
             auto used = std::min<u64>(encoding.slots, arithmeticShare.rows() - offset);
             auto sharePlain = encodeChunk(senderShares, offset, used, encoding, encoder.get());
@@ -524,6 +589,34 @@ namespace volePSI
         if (chunkCount)
         {
             evaluator.mod_switch_to_next_inplace(accumulated);
+            const auto level = context.get_context_data(accumulated.parms_id());
+            const auto degree = parms.poly_modulus_degree();
+            seal::Ciphertext zero;
+            seal::Encryptor(context, publicKey).encrypt_zero(level->parms_id(), zero);
+            zero.correction_factor() = accumulated.correction_factor();
+
+            // Sample one centered F per coefficient; use the same F in every
+            // RNS limb. Adding Enc(0) + NTT(p*F) preserves the plaintext.
+            const u128 half = u128(1) << (floodBits - 1);
+            const u128 mask = 2 * half - 1;
+            std::vector<u128> coins(degree);
+            auto rng = seal::UniformRandomGeneratorFactory::DefaultFactory()->create();
+            rng->generate(degree * sizeof(u128), reinterpret_cast<seal::seal_byte*>(coins.data()));
+            std::vector<u64> noise(degree);
+            for (size_t j = 0; j < accumulated.coeff_modulus_size(); ++j)
+            {
+                const auto& q = level->parms().coeff_modulus()[j];
+                const u64 center = half % q.value();
+                for (size_t i = 0; i < degree; ++i)
+                {
+                    const u64 sample = (coins[i] & mask) % q.value();
+                    noise[i] = mulMod(seal::util::sub_uint_mod(sample, center, q), config.mPrime, q.value());
+                }
+                seal::util::ntt_negacyclic_harvey(noise.data(), level->small_ntt_tables()[j]);
+                auto c0 = zero.data(0) + j * degree;
+                seal::util::add_poly_coeffmod(c0, noise.data(), degree, q, c0);
+            }
+            evaluator.add_inplace(accumulated, zero);
             co_await chl.send(saveSeal(accumulated));
         }
         u64 maskedInnerProduct = 0;
@@ -546,7 +639,6 @@ namespace volePSI
         {
             auto cfg = config;
             cfg.mPrime = primes[j];
-            cfg.mPrimes.clear();
             auto slice = residueSlice(arithmeticShare, j, width);
             co_await psiIpHeSender(slice, residues[j], cfg, prng, chl);
         }
@@ -563,7 +655,6 @@ namespace volePSI
         {
             auto cfg = config;
             cfg.mPrime = config.residuePrime(j);
-            cfg.mPrimes.clear();
             auto slice = residueSlice(arithmeticShare, j, width);
             co_await psiIpHeReceiver(receiverPayload, sharing, slice, cfg, chl);
         }
@@ -574,13 +665,16 @@ namespace volePSI
     {
         try
         {
-            seal::EncryptionParameters parms(seal::scheme_type::bgv);
-            parms.set_poly_modulus_degree(config.mSealPolyModulusDegree);
-            parms.set_coeff_modulus(seal::CoeffModulus::Create(
-                config.mSealPolyModulusDegree, config.mSealCoeffModulusBits));
-            parms.set_plain_modulus(config.mPrime);
-            seal::SEALContext ctx(parms, true, config.mSealEnforceSecurity ? seal::sec_level_type::tc128 : seal::sec_level_type::none);
-            return ctx.parameters_set();
+            for (u64 j = 0; j < config.residueCount(); ++j)
+            {
+                auto cfg = config;
+                cfg.mPrime = config.residuePrime(j);
+                seal::SEALContext ctx(makeParameters(cfg), true,
+                    cfg.mSealEnforceSecurity ? seal::sec_level_type::tc128 : seal::sec_level_type::none);
+                if (!floodBitCount(ctx, 1, config.residueCount()))
+                    return false;
+            }
+            return true;
         }
         catch (...) { return false; }
     }

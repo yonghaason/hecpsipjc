@@ -134,9 +134,6 @@ void runProposed(const CLP& cmd, bool rns)
     {
         config.mPrimes = primes;
         config.mDataBitLength = dataBits;
-        config.mSealCoeffModulusBits = { 60, 50, 30 };
-        config.mSealEnforceSecurity = true;
-        config.mSealPolyModulusDegree = 8192;
     }
     auto sender = PsiInnerproductSender{};
     auto receiver = PsiInnerproductReceiver{};
