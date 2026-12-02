@@ -64,7 +64,6 @@ namespace volePSI
 
     // The historical benchmark adds this many bits to each logical residue.
     // The aggregate distance also depends on bin count and serialized width.
-    // See docs/parameters.md for the measured configurations.
     constexpr u64 RsCpsiDefaultPrimeStatSecParam = 40;
 
     inline u64 RsCpsiPrimeEncBitLength(u64 primeModulus, u64 statSecParam)

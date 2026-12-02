@@ -6,7 +6,6 @@
 - [pjc/](pjc/) converts PSI outputs to arithmetic shares and computes the packed BGV inner product with noise flooding.
 - [baseline/](baseline/) implements the OT-based inner product.
 - [bench/](bench/) contains the command-line benchmarks and plaintext reference checks.
-- [results/](results/) and [docs/parameters.md](docs/parameters.md) record the benchmark results and parameters used before noise flooding was added.
 
 ## Build
 
